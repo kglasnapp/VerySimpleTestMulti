@@ -1,0 +1,160 @@
+package frc.robot.subsystems;
+
+import static edu.wpi.first.units.Units.Degrees;
+import static frc.robot.Util.logf;
+
+import com.ctre.phoenix6.configs.CurrentLimitsConfigs;
+import com.ctre.phoenix6.configs.Slot0Configs;
+import com.ctre.phoenix6.configs.TalonFXConfiguration;
+import com.ctre.phoenix6.controls.PositionVoltage;
+import com.ctre.phoenix6.hardware.CANcoder;
+import com.ctre.phoenix6.hardware.TalonFX;
+
+
+import edu.wpi.first.math.trajectory.TrapezoidProfile;
+import edu.wpi.first.wpilibj.XboxController;
+import edu.wpi.first.wpilibj.smartdashboard.SmartDashboard;
+import edu.wpi.first.wpilibj2.command.SubsystemBase;
+
+
+// https://v6.docs.ctr-electronics.com/en/latest/docs/api-reference/device-specific/talonfx/motion-magic.html#
+// https://v6.docs.ctr-electronics.com/en/latest/docs/api-reference/device-specific/talonfx/basic-pid-control.html
+
+public class KrakenSubsystem extends SubsystemBase {
+  private TalonFX kraken;
+  private XboxController driveController;
+  private int canID = 17; // Replace with actual CAN ID
+  private final CANcoder cancoder = new CANcoder(23);
+  private int count = 0;
+  private double speed = 0;
+  // private double kMaxV = 12;
+  private double kMaxA = 40;
+
+  public KrakenSubsystem(XboxController drivecontroller) {
+    logf("Start of Kraken Motors Subsystem");
+    this.driveController = drivecontroller;
+    kraken = new TalonFX(canID);
+    kraken.getConfigurator().apply(new TalonFXConfiguration());
+    kraken.setPosition(0.0);
+    setCurrentLimit(kraken, (int) kMaxA);
+  }
+
+  @Override
+  public void periodic() {
+    // Example: Control motor speed with joystick
+    count++;
+    double rightTrigger = driveController.getRightTriggerAxis();
+    double leftTrigger = driveController.getLeftTriggerAxis();
+    double absolutePosition = cancoder.getAbsolutePosition().getValue().in(Degrees);
+    double relPosition = cancoder.getPosition().getValue().in(Degrees);
+    double pos = kraken.getPosition().getValue().in(Degrees);
+    SmartDashboard.putNumber("KrakPos", kraken.getPosition().getValueAsDouble());
+    // Example: run at 50% power
+    if (rightTrigger > .05) {
+      kraken.set(rightTrigger);
+      speed = rightTrigger;
+    } else if (leftTrigger > .05) {
+      kraken.set(-leftTrigger);
+      speed = -leftTrigger;
+    } else {
+      if (Math.abs(speed) > 0.05) {
+        kraken.set(0);
+        logf("Set Kraken speed=0");
+        speed = 0;
+      }
+    }
+    if (count % 50 == 0 && Math.abs(speed) > .05) {
+      logf("Kraken speed:%.2f position:%.2f cancoder abs:%.2f rel:%.2f ratio:%.2f", speed, pos, absolutePosition,
+          relPosition, pos / relPosition);
+    }
+  }
+
+  void setCurrentLimit(TalonFX motor, int limit) {
+    var talonFXConfigurator = motor.getConfigurator();
+    var limitConfigs = new CurrentLimitsConfigs();
+    // enable stator current limit
+    limitConfigs.StatorCurrentLimit = limit;
+    limitConfigs.StatorCurrentLimitEnable = true;
+    talonFXConfigurator.apply(limitConfigs);
+  }
+
+  public void setMotionControlPosition(double position) {
+    // class member variable
+    final PositionVoltage m_position = new PositionVoltage(0);
+    // Trapezoid profile with max velocity 80 rps, max accel 160 rps/s
+    final TrapezoidProfile m_profile = new TrapezoidProfile(
+        new TrapezoidProfile.Constraints(80, 160));
+
+    // TrapezoidProfile.Constraints constraints = new
+    // TrapezoidProfile.Constraints(kMaxV, kMaxA);
+    // TrapezoidProfile.State previousProfiledReference = new
+    // TrapezoidProfile.State(0, 0.0);
+
+    // TrapezoidProfile profile = new TrapezoidProfile(constraints);
+    // Final target of 200 rot, 0 rps
+    TrapezoidProfile.State m_goal = new TrapezoidProfile.State(position, 0);
+    TrapezoidProfile.State m_setpoint = new TrapezoidProfile.State();
+    // robot init, set slot 0 gains
+    var slot0Configs = new Slot0Configs();
+    slot0Configs.kS = 0.24; // add 0.24 V to overcome friction
+    slot0Configs.kV = 0.12; // apply 12 V for a target velocity of 100 rps
+    slot0Configs.kP = 4.8;
+    slot0Configs.kI = 0;
+    slot0Configs.kD = 0.1;
+    kraken.getConfigurator().apply(slot0Configs, 0.050);
+    // periodic, update the profile setpoint for 20 ms loop time
+    m_setpoint = m_profile.calculate(0.020, m_setpoint, m_goal);
+    // apply the setpoint to the control request
+    m_position.Position = m_setpoint.position;
+    m_position.Velocity = m_setpoint.velocity;
+    kraken.setControl(m_position);
+  }
+
+  void setMotionControlVelocity(double velocity) {
+    // in init function
+    var talonFXConfigs = new TalonFXConfiguration();
+    // set slot 0 gains
+    var slot1Configs = talonFXConfigs.Slot1;
+    slot1Configs.kS = 0.25; // Add 0.25 V output to overcome static friction
+    slot1Configs.kV = 0.12; // A velocity target of 1 rps results in 0.12 V output
+    slot1Configs.kA = 0.01; // An acceleration of 1 rps/s requires 0.01 V output
+    slot1Configs.kP = 4.8; // A position error of 2.5 rotations results in 12 V␣,→output
+    slot1Configs.kI = 0; // no output for integrated error
+    slot1Configs.kD = 0.1; // A velocity error of 1 rps results in 0.1 V output
+    // set Motion Magic settings
+    var motionMagicConfigs = talonFXConfigs.MotionMagic;
+    motionMagicConfigs.MotionMagicCruiseVelocity = velocity; // Target cruise velocity␣,→of 80 rps
+    motionMagicConfigs.MotionMagicAcceleration = 160; // Target acceleration of␣,→160 rps/s (0.5 seconds)
+    motionMagicConfigs.MotionMagicJerk = 1600; // Target jerk of 1600 rps/s/s (0.,→1 seconds)
+    kraken.getConfigurator().apply(talonFXConfigs);
+  }
+
+
+  void logStatus() {
+    double volts = kraken.getSupplyVoltage().getValueAsDouble();
+    double current = kraken.getSupplyCurrent().getValueAsDouble();
+    logf("Kraken Supply volts:%.2f current:%.2f", volts, current);
+  }
+
+  public void setDutyCycle(double val) {
+    kraken.set(val);
+  }
+
+  public void stop() {
+    kraken.set(0.0);
+  }
+
+  public void setPosition(double d) {
+    setMotionControlPosition(d);
+  }
+
+  private final VelocityVoltage velocityRequest =
+            new VelocityVoltage(0)
+                .withSlot(0)
+                .withEnableFOC(true);
+                
+  public void setVelocity(double d) {
+  
+    kraken.setControl(velocityRequest.withVelocity(velocityRPS));
+  }
+}
